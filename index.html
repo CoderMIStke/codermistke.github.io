@@ -34,6 +34,14 @@ article h2{font-size:23px;margin:30px 0 8px}
 article p{margin-bottom:18px}
 pre{padding:20px;background:#eaf1ed;white-space:pre-wrap;overflow-wrap:anywhere;font:16px/1.8 Consolas,monospace}
 .links{margin-top:44px;color:var(--green);font-size:16px}
+#orca{overflow-wrap:anywhere}
+#orca pre{white-space:pre;overflow-x:auto;font-size:15px}
+#orca table{width:100%;border-collapse:collapse;margin:20px 0;font-size:clamp(15px,2vw,17px);line-height:1.6;text-align:left;overflow-wrap:normal}
+#orca th,#orca td{padding:9px 6px;border-bottom:1px solid var(--line)}
+#orca th{background:#eaf1ed}
+#orca td:first-child{min-width:4em}
+#orca li a{color:var(--green);text-decoration:underline}
+#orca em{font-style:normal;font-size:15px;color:var(--soft)}
 @media(max-width:740px){
 header{height:72px}.brand{font-size:17px;gap:6px}nav{gap:15px;font-size:14px}
 .hero{display:block;padding:39px 0 24px}.hero p{font-size:16px;margin-top:8px}
@@ -55,6 +63,11 @@ article:target{margin:32px auto;font-size:17px}
     <div><h1>工程手记</h1><p>写下代码里的取舍，和验证它们的方法。</p></div>
     <svg id="plot" viewBox="0 0 440 250" fill="none" stroke="currentColor" aria-hidden="true"></svg>
   </div>
+  <a class="entry" href="#orca">
+    <span class="topic">Orca</span>
+    <section><h2>3870 万 Token，97% 都在重复读取：一次 AI Agent 上下文优化实验</h2><p>2026.12.15 · AI Engineering · 约 6 分钟阅读</p></section>
+    <span class="arrow" aria-hidden="true">→</span>
+  </a>
   <a class="entry" href="#rust">
     <span class="topic">Rust</span>
     <section><h2>两个常量都是 30，该合并吗？</h2><p>改一次需求，看看两个值是否应该一起变。</p></section>
@@ -66,6 +79,379 @@ article:target{margin:32px auto;font-size:17px}
     <span class="arrow" aria-hidden="true">→</span>
   </a>
 </div>
+<article id="orca" tabindex="-1">
+<h1>3870 万 Token，97% 都在重复读取：一次 AI Agent 上下文优化实验</h1>
+<p><em>2026.12.15 · AI Engineering · 约 6 分钟阅读</em></p>
+<p>最近，我一直在尝试构建一套适合长期开发的 AI Agent 工作流。</p>
+<p>我的目标很简单，希望始终在一个聊天窗口里讨论需求，而代码编写、仓库分析、测试和审查，都由后台的 Agent 独立完成。</p>
+<p>直到有一天，我打开了 Orca 的 Token 消耗面板。</p>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th style="text-align:right">数据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Token 总消耗</td>
+<td style="text-align:right">38.7M</td>
+</tr>
+<tr>
+<td>模型调用次数</td>
+<td style="text-align:right">333</td>
+</tr>
+<tr>
+<td>重复读取</td>
+<td style="text-align:right">97%</td>
+</tr>
+<tr>
+<td>新增输出</td>
+<td style="text-align:right">0.4%</td>
+</tr>
+<tr>
+<td>平均每次调用</td>
+<td style="text-align:right">116K</td>
+</tr>
+</tbody>
+</table>
+<p>我开始好奇。</p>
+<p><strong>为什么 AI 写了这么少的内容，却读取了这么多东西？</strong></p>
+<h2>01　上下文究竟消耗在哪里</h2>
+<p>我的工作流大致是这样的。</p>
+<pre><code class="language-text">              用户
+               │
+          主聊天 Agent
+               │
+     ┌─────────┼─────────┐
+     ↓         ↓         ↓
+   需求分析    代码实现    独立审查
+     │         │         │
+     └─────────┼─────────┘
+               ↓
+           汇总与交接
+</code></pre>
+<p>每个执行者拥有独立的上下文和工作空间，完成任务后向主聊天返回结果。</p>
+<p>这种架构有一个明显的优势。执行者可以在较短的上下文中专注于当前任务。</p>
+<p>但随着任务不断增加，主聊天承担了越来越多的历史信息。</p>
+<p>我进一步拆解了消耗面板。</p>
+<table>
+<thead>
+<tr>
+<th>上下文来源</th>
+<th style="text-align:right">Token</th>
+<th style="text-align:right">占比</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>压缩摘要</td>
+<td style="text-align:right">19.0M</td>
+<td style="text-align:right">49%</td>
+</tr>
+<tr>
+<td>Shell 输出</td>
+<td style="text-align:right">6.1M</td>
+<td style="text-align:right">16%</td>
+</tr>
+<tr>
+<td>Agent 历史输出</td>
+<td style="text-align:right">5.1M</td>
+<td style="text-align:right">13%</td>
+</tr>
+<tr>
+<td>其他工具输出</td>
+<td style="text-align:right">4.5M</td>
+<td style="text-align:right">12%</td>
+</tr>
+<tr>
+<td>启动上下文</td>
+<td style="text-align:right">1.6M</td>
+<td style="text-align:right">4.1%</td>
+</tr>
+<tr>
+<td>用户消息</td>
+<td style="text-align:right">1.3M</td>
+<td style="text-align:right">3.3%</td>
+</tr>
+<tr>
+<td>Harness 信息</td>
+<td style="text-align:right">1.0M</td>
+<td style="text-align:right">2.6%</td>
+</tr>
+</tbody>
+</table>
+<p>其中，一条长期运行的主聊天就产生了 304 次调用，累计消耗约 3640 万 Token。</p>
+<p>这让我意识到，执行者的上下文得到了控制，协调者的上下文却在持续膨胀。</p>
+<p>不过，这里需要澄清一个容易误解的地方。</p>
+<p><strong>重复读取 97%，并不意味着浪费了 97% 的费用。</strong></p>
+<p>Prompt Cache 可以显著降低重复输入的成本。但缓存命中的内容仍然可能占据模型的上下文窗口。</p>
+<p>因此，我开始分别考虑两个问题。</p>
+<ul>
+<li>如何降低实际推理成本？</li>
+<li>如何减少模型每次需要处理的无关信息？</li>
+</ul>
+<p>这两个目标有关联，但需要分别衡量。</p>
+<h2>02　从一条重复的 Agent 回执开始</h2>
+<p>在检查上下文时，我发现了一段反复出现的固定指令。</p>
+<p>每当后台 Worker 完成任务，Orca 都会向主聊天发送一张结构化的消息卡片。</p>
+<p>简化后大致如下。</p>
+<pre><code class="language-text">Worker 完成通知
+├── 任务结果
+├── 测试证据
+├── 任务标识
+├── 回复与续派方式
+└── 固定的 Agent 协作指令
+</code></pre>
+<p>前四项会随着任务变化。</p>
+<p>最后一项却经常完全相同。</p>
+<p>它告诉主 Agent 如何处理消息、如何回复其他 Agent，以及如何协调任务。</p>
+<p>这些指令当然有价值。</p>
+<p>但如果模型已经知道这些规则，是否还有必要每次都重新发送？</p>
+<p>于是我提取了同一条历史会话中的 34 条真实回执，使用 <code>o200k_base</code> 进行离线计量。</p>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th style="text-align:right">数值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>回执数量</td>
+<td style="text-align:right">34</td>
+</tr>
+<tr>
+<td>回执总量</td>
+<td style="text-align:right">24,511 Token</td>
+</tr>
+<tr>
+<td>单条固定尾注</td>
+<td style="text-align:right">136 Token</td>
+</tr>
+<tr>
+<td>固定尾注总量</td>
+<td style="text-align:right">4,624 Token</td>
+</tr>
+<tr>
+<td>除首次外的重复量</td>
+<td style="text-align:right">4,488 Token</td>
+</tr>
+</tbody>
+</table>
+<p>约 18% 的回执内容存在理论上的去重空间。</p>
+<p>看起来，这是一个非常简单的优化。</p>
+<p>我甚至已经开始准备 PR。</p>
+<h2>03　85 个测试全部通过，实际节省了 0 Token</h2>
+<p>为了避免破坏 Agent 的协作行为，我首先选择了一个非常保守的方案。</p>
+<p>只有能够确认当前轮次已经携带相同且可信的完整规则时，才省略回执中的固定指令。</p>
+<p>简化后的逻辑如下。</p>
+<pre><code class="language-typescript">if (currentTurn.hasTrustedAgentRules) {
+  return messageWithoutFooter;
+}
+
+return originalMessage;
+</code></pre>
+<p>这个方案不需要维护跨会话状态，也不用担心之前的上下文已经被压缩。</p>
+<p>本地实现完成后，85 个针对性测试全部通过。</p>
+<p>单独构造符合条件的测试场景时，每张消息卡片可以节省约 136 Token。</p>
+<p>然后，我把它放回了之前那 34 条真实回执中。</p>
+<p>结果如下。</p>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th style="text-align:right">优化前</th>
+<th style="text-align:right">优化后</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>回执 Token</td>
+<td style="text-align:right">24,511</td>
+<td style="text-align:right">24,511</td>
+</tr>
+<tr>
+<td>命中去重条件</td>
+<td style="text-align:right">—</td>
+<td style="text-align:right">0</td>
+</tr>
+<tr>
+<td>节省 Token</td>
+<td style="text-align:right">—</td>
+<td style="text-align:right"><strong>0</strong></td>
+</tr>
+</tbody>
+</table>
+<p>没有任何一条真实消息满足这个条件。</p>
+<p>这是整个实验中，我认为最有价值的一次失败。</p>
+<p><strong>测试可以证明优化逻辑按照预期工作，却无法保证真实用户能够从中受益。</strong></p>
+<p>如果没有这次历史回放，我很可能已经提交了这个 PR。</p>
+<h2>04　为什么不能简单地发送一次</h2>
+<p>接下来，我尝试了另外两种策略。</p>
+<h3>同轮去重</h3>
+<p>在同一个对话轮次中，只允许首次回执携带完整尾注。</p>
+<p>34 条回执分布在 28 个轮次中，其中有 4 个轮次收到了多条回执。</p>
+<p>按照这个规则，可以省去 6 条重复尾注。</p>
+<p>离线回放节省了 822 Token。</p>
+<p>但继续检查调用记录后，我发现了新的问题。</p>
+<p>同一个对话轮次中，可能存在多次独立的模型请求，甚至可能发生上下文压缩。</p>
+<pre><code class="language-text">对话轮次开始
+    │
+    ├── 收到回执 A
+    ├── 模型推理
+    ├── 调用工具
+    ├── 上下文压缩
+    ├── 收到回执 B
+    └── 模型推理
+</code></pre>
+<p>如果回执 A 中的规则已经在压缩过程中丢失，那么直接删除回执 B 的规则，就可能影响 Agent 的后续行为。</p>
+<h3>感知上下文变化的去重</h3>
+<p>于是，我又尝试维护一个上下文周期标记。</p>
+<pre><code class="language-text">首次收到回执
+    ↓
+发送完整规则
+    ↓
+后续回执省略重复规则
+    ↓
+发生压缩、规则更新或模型切换
+    ↓
+重置标记
+    ↓
+下一条回执重新发送完整规则
+</code></pre>
+<p>在这批历史样本中，一共发生了 12 次上下文压缩。</p>
+<p>模拟回放最终保留了 9 条完整尾注，删除了 25 条重复尾注。</p>
+<p>三种方案的结果如下。</p>
+<table>
+<thead>
+<tr>
+<th>策略</th>
+<th style="text-align:right">节省 Token</th>
+<th style="text-align:right">回执降幅</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>保守去重</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0%</td>
+</tr>
+<tr>
+<td>同轮去重</td>
+<td style="text-align:right">822</td>
+<td style="text-align:right">3.35%</td>
+</tr>
+<tr>
+<td>感知上下文变化</td>
+<td style="text-align:right">3,425</td>
+<td style="text-align:right">13.97%</td>
+</tr>
+</tbody>
+</table>
+<p>这里的降幅仅针对回执内容，不能直接换算成整个 Agent 系统的费用降幅。数字来自离线文本回放，尚未经过线上运行验证。</p>
+<h2>05　为什么我最终没有提交 PR</h2>
+<p>13.97% 的回执降幅已经值得进一步研究。</p>
+<p>但当我继续阅读 Orca 的源码时，发现真正困难的部分才刚刚开始。</p>
+<p>在当时检查的 <code>cb078cc</code> 版本中：</p>
+<table>
+<thead>
+<tr>
+<th>生命周期事件</th>
+<th>已有机制</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>清空会话</td>
+<td>撤销指令回执</td>
+</tr>
+<tr>
+<td>会话回滚</td>
+<td>撤销指令回执</td>
+</tr>
+<tr>
+<td>切换模型提供商</td>
+<td>撤销指令回执</td>
+</tr>
+<tr>
+<td>上下文压缩</td>
+<td>存在通知，时序保证待确认</td>
+</tr>
+<tr>
+<td>同一提供商内切换模型</td>
+<td>缺少对应的有效性保证</td>
+</tr>
+</tbody>
+</table>
+<p>问题集中在一个非常具体的场景。</p>
+<pre><code class="language-text">模型上下文已经压缩
+        ↓
+新的 Worker 回执到达
+        ↓
+系统仍认为旧规则有效
+        ↓
+压缩通知随后才被处理
+</code></pre>
+<p>如果这种事件顺序存在，去重逻辑就可能错误地删除必要指令。</p>
+<p>更麻烦的是，这类问题不会必然产生异常或崩溃。Agent 可能仍然正常回答，只是偶尔忘记某条协作规则。</p>
+<p>这样的故障很难通过普通测试发现。</p>
+<p>为了节省一些 Token，引入新的状态管理、生命周期同步以及潜在的行为回归，究竟是否值得？</p>
+<p>我决定先暂停实现，把实验数据和技术限制提交到社区讨论。</p>
+<ul>
+<li><a href="https://github.com/stablyai/orca/issues/69015">GitHub Issue #69015</a></li>
+<li><a href="https://github.com/stablyai/orca/issues/69015#issuecomment-7716509688">实验数据与设计讨论</a></li>
+</ul>
+<h2>06　这次实验改变了我优化 Agent 的方式</h2>
+<p>经过这次实验，我开始用四个维度评价一个 AI 工程优化。</p>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>需要回答的问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>成本</td>
+<td>实际减少了多少未缓存输入和输出？</td>
+</tr>
+<tr>
+<td>质量</td>
+<td>是否影响模型理解任务和执行规则？</td>
+</tr>
+<tr>
+<td>可靠性</td>
+<td>压缩、恢复、切换模型后是否仍然正确？</td>
+</tr>
+<tr>
+<td>复杂度</td>
+<td>新增的维护成本是否值得？</td>
+</tr>
+</tbody>
+</table>
+<p>在自己的开发工作流中，我也逐渐采用了几个更直接的做法。</p>
+<ul>
+<li>长日志先通过确定性脚本筛选，保留失败断言、退出码和测试结果。</li>
+<li>Worker 回执尽量精简，完整证据单独保存。</li>
+<li>仓库分析和代码实现使用独立上下文。</li>
+<li>主聊天按需加载技能和工作流细节。</li>
+<li>尽量保持稳定的模型和上下文前缀，为缓存复用创造条件。</li>
+<li>优先减少不必要的模型调用，再考虑压缩每次调用的内容。</li>
+</ul>
+<p>这些方法同样需要持续验证，尤其要关注为了节省 Token 而产生的额外返工。</p>
+<h2>写在最后</h2>
+<p>这次实验最初的目标，是减少 AI Agent 的 Token 消耗。</p>
+<p>最后，它让我重新思考了一个更传统的软件工程问题。</p>
+<p><strong>一个优化究竟在什么情况下才值得合入？</strong></p>
+<p>代码可以正常运行，测试可以全部通过，理论收益甚至可以非常漂亮。</p>
+<p>但如果真实工作负载没有命中优化路径，或者节省的成本不足以覆盖新引入的复杂度，那么停止开发，也可以是一次成功的工程决策。</p>
+<p>这次，我选择暂时不提交那个通过了 85 个测试的 PR。</p>
+<p>至少现在，我知道为什么。</p>
+<hr />
+<p><em>实验环境：Orca、Codex、o200k_base。历史回放仅用于评估指令文本的潜在节省量。所有公开数据均已脱敏，不包含业务源码及原始会话内容。</em></p>
+  <div class="links"><a href="#notes">← 返回目录</a><a href="#rust">下一篇 · Rust →</a></div>
+</article>
 <article id="rust" tabindex="-1">
   <span class="topic">Rust</span>
   <h1>两个常量都是 30，该合并吗？</h1>
